@@ -13,7 +13,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
-use claviron::orbit::cell::{CellId, Claim, Orbital, TextId};
+use claviron::orbit::cell::{CellId, Claim, Orbital, Scalar, TextId};
 use claviron::orbit::{Cells, Text};
 use deno_core::{OpState, op2};
 use deno_error::JsErrorBox;
@@ -151,16 +151,15 @@ impl Cell {
         cells: &Cells,
         id: &str,
     ) -> Result<Self, JsErrorBox> {
-        if let Some(rest) = id.strip_prefix("cell:") {
-            // The scalar id does not say which type; the cell does.
-            let cell_id: CellId =
-                format!("cell:{rest}").parse().map_err(failure)?;
-            return cells
-                .open::<i64>(cell_id)
-                .map(Self::Int)
-                .or_else(|_| cells.open::<f64>(cell_id).map(Self::Float))
-                .or_else(|_| cells.open::<bool>(cell_id).map(Self::Bool))
-                .map_err(failure);
+        if id.starts_with("cell:") {
+            // The scalar id does not say which type; the slot does, and one
+            // open reads it.
+            let cell_id: CellId = id.parse().map_err(failure)?;
+            return Ok(match cells.open_scalar(cell_id).map_err(failure)? {
+                Scalar::Int(cell) => Self::Int(cell),
+                Scalar::Float(cell) => Self::Float(cell),
+                Scalar::Bool(cell) => Self::Bool(cell),
+            });
         }
         let text_id: TextId = id.parse().map_err(failure)?;
         cells.open_text(text_id).map(Self::Text).map_err(failure)
