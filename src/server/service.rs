@@ -835,7 +835,9 @@ pub fn register(state: &AppState) -> registry::Result<()> {
 
     state.registry_ref().register(service)?;
     #[cfg(feature = "edge")]
-    if let Some(hosts) = state.registry_ref().resolve::<claviron::edge::HostAppRegistry>() {
+    if let Some(hosts) =
+        state.registry_ref().resolve::<claviron::edge::HostAppRegistry>()
+    {
         crate::backend::register(hosts.site())?;
     }
     Ok(())
