@@ -85,6 +85,8 @@ struct OrbitContext {
     invocation_inbox: Arc<InvocationInbox>,
     /// Cell waits this isolate currently has parked.
     cell_waits: Arc<CellWaits>,
+    /// The cells this isolate holds open, by the number each handle keeps.
+    cell_handles: Arc<cell::CellHandles>,
 }
 
 /// The cells a script is parked on, so a stopping isolate can tell them so.
@@ -217,6 +219,10 @@ pub(crate) fn interrupt_cell_waits(state: &OpState) {
 impl OrbitContext {
     pub(crate) fn cell_waits(&self) -> Arc<CellWaits> {
         Arc::clone(&self.cell_waits)
+    }
+
+    pub(crate) fn cell_handles(&self) -> Arc<cell::CellHandles> {
+        Arc::clone(&self.cell_handles)
     }
 
     fn accepts(
@@ -875,10 +881,12 @@ deno_core::extension!(
         cell::op_claviron_orbit_cell_add_until,
         cell::op_claviron_orbit_cell_allocate,
         cell::op_claviron_orbit_cell_append,
+        cell::op_claviron_orbit_cell_bind,
         cell::op_claviron_orbit_cell_get,
         cell::op_claviron_orbit_cell_open,
         cell::op_claviron_orbit_cell_release,
         cell::op_claviron_orbit_cell_set,
+        cell::op_claviron_orbit_cell_unbind,
         cell::op_claviron_orbit_cell_version,
         cell::op_claviron_orbit_cell_wait_changed,
         invoke::op_claviron_orbit_invoke_receive,
@@ -947,6 +955,7 @@ impl ExtensionFactory for OrbitExtension {
                 invocation_provider: self.invocation_provider.clone(),
                 invocation_inbox: Arc::new(InvocationInbox::new()),
                 cell_waits: Arc::default(),
+                cell_handles: Arc::default(),
             },
         ))
     }

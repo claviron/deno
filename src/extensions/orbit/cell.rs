@@ -1,15 +1,17 @@
 //! `claviron:orbit/cell` — a typed fleet cell as a JavaScript value.
 //!
-//! The JavaScript handle holds only the id. Every op opens the cell by id,
-//! which is a tag-and-generation check on shared memory, so a released cell
-//! fails as stale in every isolate that still holds it. Values cross the
-//! boundary as strings: an int cell is a BigInt in JavaScript, and a string
-//! carries it without losing the high bits.
+//! The JavaScript handle holds the id and, once used, the number of the cell
+//! this isolate opened for it ([`CellHandles`]). Opening is a tag-and-generation
+//! check under the table's fleet-wide lock, so it happens once per handle, not
+//! per read or write; a released cell still fails as stale in every isolate
+//! that holds it. Values cross the boundary as strings: an int cell is a BigInt
+//! in JavaScript, and a string carries it without losing the high bits.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 
 use claviron::orbit::cell::{CellId, Claim, Orbital, TextId};
 use claviron::orbit::{Cells, Text};
@@ -30,25 +32,6 @@ pub(super) struct IdRequest {
     id: String,
 }
 
-#[derive(Debug, Deserialize)]
-pub(super) struct ValueRequest {
-    id: String,
-    value: String,
-}
-
-#[derive(Debug, Deserialize)]
-pub(super) struct AddRequest {
-    id: String,
-    by: String,
-}
-
-#[derive(Debug, Deserialize)]
-pub(super) struct AddUntilRequest {
-    id: String,
-    by: String,
-    limit: String,
-}
-
 /// What one bounded claim did. `took` false is the whole answer: nothing was
 /// added because nothing was left.
 #[derive(Debug, Serialize)]
@@ -58,10 +41,59 @@ pub(super) struct ClaimReply {
     after: String,
 }
 
-#[derive(Debug, Deserialize)]
-pub(super) struct AppendRequest {
-    id: String,
-    text: String,
+/// The cells this isolate's script holds open, by the number its `Orbital`
+/// keeps. A cell is opened where its handle is first used and closed when
+/// the script releases it or lets the handle go; every read and write in
+/// between uses the open cell as it is. Opening takes the cell table's
+/// fleet-wide lock, so opening per operation would put every write in the
+/// fleet through that lock in turn.
+#[derive(Default)]
+pub(crate) struct CellHandles {
+    last: AtomicU32,
+    open: Mutex<HashMap<u32, Cell>>,
+}
+
+impl CellHandles {
+    fn bind(
+        &self,
+        cell: Cell,
+    ) -> u32 {
+        let mut open =
+            self.open.lock().unwrap_or_else(|error| error.into_inner());
+        // Zero is the script's "not opened yet"; a number still open is not
+        // handed out again.
+        let handle = loop {
+            let next =
+                self.last.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+            if next != 0 && !open.contains_key(&next) {
+                break next;
+            }
+        };
+        open.insert(handle, cell);
+        handle
+    }
+
+    fn with<T>(
+        &self,
+        handle: u32,
+        operation: impl FnOnce(&Cell) -> Result<T, JsErrorBox>,
+    ) -> Result<T, JsErrorBox> {
+        let open = self.open.lock().unwrap_or_else(|error| error.into_inner());
+        let cell = open
+            .get(&handle)
+            .ok_or_else(|| failure("this cell handle was closed"))?;
+        operation(cell)
+    }
+
+    fn unbind(
+        &self,
+        handle: u32,
+    ) -> Option<Cell> {
+        self.open
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(&handle)
+    }
 }
 
 fn failure(error: impl std::fmt::Display) -> JsErrorBox {
@@ -331,53 +363,78 @@ pub(super) fn op_claviron_orbit_cell_open(
     Cell::open(&cells, &request.id).map(|cell| cell.kind().to_owned())
 }
 
+fn handles(state: &OpState) -> Arc<CellHandles> {
+    state.borrow::<OrbitContext>().cell_handles()
+}
+
+/// Open the cell `id` names for this isolate and return the number its
+/// handle keeps; the open is the one structural lock this handle takes.
+#[op2(fast)]
+pub(super) fn op_claviron_orbit_cell_bind(
+    state: &OpState,
+    #[string] id: &str,
+) -> Result<u32, JsErrorBox> {
+    let cells = cells(state)?;
+    let cell = Cell::open(&cells, id)?;
+    Ok(handles(state).bind(cell))
+}
+
+/// Close a handle the script let go. Closing one already closed is nothing.
+#[op2(fast)]
+pub(super) fn op_claviron_orbit_cell_unbind(
+    state: &OpState,
+    handle: u32,
+) {
+    drop(handles(state).unbind(handle));
+}
+
 #[op2]
 #[string]
 pub(super) fn op_claviron_orbit_cell_get(
     state: &OpState,
-    #[serde] request: IdRequest,
+    handle: u32,
 ) -> Result<String, JsErrorBox> {
-    let cells = cells(state)?;
-    Cell::open(&cells, &request.id)?.load()
+    handles(state).with(handle, Cell::load)
 }
 
-#[op2]
+#[op2(fast)]
 pub(super) fn op_claviron_orbit_cell_set(
     state: &OpState,
-    #[serde] request: ValueRequest,
+    handle: u32,
+    #[string] value: &str,
 ) -> Result<(), JsErrorBox> {
-    let cells = cells(state)?;
-    Cell::open(&cells, &request.id)?.store(&request.value)
+    handles(state).with(handle, |cell| cell.store(value))
 }
 
 #[op2]
 #[string]
 pub(super) fn op_claviron_orbit_cell_add(
     state: &OpState,
-    #[serde] request: AddRequest,
+    handle: u32,
+    #[string] by: &str,
 ) -> Result<String, JsErrorBox> {
-    let cells = cells(state)?;
-    Cell::open(&cells, &request.id)?.add(&request.by)
+    handles(state).with(handle, |cell| cell.add(by))
 }
 
 #[op2]
 #[serde]
 pub(super) fn op_claviron_orbit_cell_add_until(
     state: &OpState,
-    #[serde] request: AddUntilRequest,
+    handle: u32,
+    #[string] by: &str,
+    #[string] limit: &str,
 ) -> Result<ClaimReply, JsErrorBox> {
-    let cells = cells(state)?;
-    Cell::open(&cells, &request.id)?.add_until(&request.by, &request.limit)
+    handles(state).with(handle, |cell| cell.add_until(by, limit))
 }
 
 #[op2]
 #[string]
 pub(super) fn op_claviron_orbit_cell_append(
     state: &OpState,
-    #[serde] request: AppendRequest,
+    handle: u32,
+    #[string] text: &str,
 ) -> Result<String, JsErrorBox> {
-    let cells = cells(state)?;
-    Cell::open(&cells, &request.id)?.append(&request.text)
+    handles(state).with(handle, |cell| cell.append(text))
 }
 
 #[derive(Debug, Deserialize)]
@@ -390,10 +447,10 @@ pub(super) struct WaitRequest {
 #[string]
 pub(super) fn op_claviron_orbit_cell_version(
     state: &OpState,
-    #[string] id: String,
+    handle: u32,
 ) -> Result<String, JsErrorBox> {
-    let cells = cells(state)?;
-    Cell::open(&cells, &id)?.version().map(|value| value.to_string())
+    handles(state)
+        .with(handle, |cell| cell.version().map(|value| value.to_string()))
 }
 
 /// Wake whoever is parked on this cell without writing to it. On its own
@@ -454,11 +511,14 @@ pub(super) async fn op_claviron_orbit_cell_wait_changed(
     }
 }
 
-#[op2]
+/// Retire the cell for every handle in every process, and close this one.
+#[op2(fast)]
 pub(super) fn op_claviron_orbit_cell_release(
     state: &OpState,
-    #[serde] request: IdRequest,
+    handle: u32,
 ) -> Result<(), JsErrorBox> {
-    let cells = cells(state)?;
-    Cell::open(&cells, &request.id)?.release()
+    handles(state)
+        .unbind(handle)
+        .ok_or_else(|| failure("this cell handle was closed"))?
+        .release()
 }

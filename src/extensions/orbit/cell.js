@@ -67,9 +67,18 @@ function encodeRevision(kind, value) {
     return value.toString();
 }
 
+// A handle this isolate opened is closed when its `Orbital` is collected, so a
+// script that drops a handle without releasing the cell holds no lease for it.
+const OPENED = new FinalizationRegistry((handle) => {
+    core.ops.op_claviron_orbit_cell_unbind(handle);
+});
+
 // A typed fleet cell as a JavaScript value.
 //
-// The handle holds only the id; the value lives in Orbit shared memory and
+// The handle holds the id and, from its first read or write, the cell this
+// isolate opened for it: opening checks the cell under the table's lock,
+// once, and every later read and write uses what it opened. The value lives
+// in Orbit shared memory and
 // every process that opens the same id reads and updates the same cell.
 // JavaScript has no operator overloading, so `n.add(1)` is the spelling of
 // PHP's `$n++`; where an operator wants a primitive, `valueOf()` reads the
@@ -80,6 +89,7 @@ function encodeRevision(kind, value) {
 class Orbital {
     #id;
     #kind;
+    #handle = 0;
 
     constructor(id, kind, token) {
         if (token !== TOKEN) {
@@ -124,22 +134,31 @@ class Orbital {
         return this.#id;
     }
 
+    // The cell this isolate opened for the id, opened on first use.
+    #opened() {
+        if (this.#handle === 0) {
+            this.#handle = core.ops.op_claviron_orbit_cell_bind(this.#id);
+            OPENED.register(this, this.#handle, this);
+        }
+        return this.#handle;
+    }
+
     get kind() {
         return this.#kind;
     }
 
     get() {
-        return decode(this.#kind, core.ops.op_claviron_orbit_cell_get({ id: this.#id }));
+        return decode(this.#kind, core.ops.op_claviron_orbit_cell_get(this.#opened()));
     }
 
     set(value) {
-        core.ops.op_claviron_orbit_cell_set({ id: this.#id, value: encode(this.#kind, value) });
+        core.ops.op_claviron_orbit_cell_set(this.#opened(), encode(this.#kind, value));
         return this;
     }
 
     // Atomic add on an int or float cell; the new value comes back.
     add(by = 1) {
-        return decode(this.#kind, core.ops.op_claviron_orbit_cell_add({ id: this.#id, by: encode(this.#kind, by) }));
+        return decode(this.#kind, core.ops.op_claviron_orbit_cell_add(this.#opened(), encode(this.#kind, by)));
     }
 
     // Take up to `by` while the cell stays at or under `limit`, in one atomic
@@ -152,11 +171,11 @@ class Orbital {
     // between them. Here the bound is inside the swap, so the cell never
     // passes `limit` however many are racing.
     addUntil(by, limit) {
-        const claim = core.ops.op_claviron_orbit_cell_add_until({
-            id: this.#id,
-            by: encode(this.#kind, by),
-            limit: encode(this.#kind, limit),
-        });
+        const claim = core.ops.op_claviron_orbit_cell_add_until(
+            this.#opened(),
+            encode(this.#kind, by),
+            encode(this.#kind, limit),
+        );
         return claim.took
             ? {taken: decode(this.#kind, claim.taken), after: decode(this.#kind, claim.after)}
             : null;
@@ -180,13 +199,13 @@ class Orbital {
     // Atomic append on a string cell; the whole text comes back. A value that
     // does not fit is refused, nothing is written.
     append(text) {
-        return core.ops.op_claviron_orbit_cell_append({ id: this.#id, text: String(text) });
+        return core.ops.op_claviron_orbit_cell_append(this.#opened(), String(text));
     }
 
     // Scalar write counts are Numbers; string revisions are full-width BigInts.
     // Take the token before `get()` and no write between the two is missed.
     version() {
-        return decodeRevision(this.#kind, core.ops.op_claviron_orbit_cell_version(this.#id));
+        return decodeRevision(this.#kind, core.ops.op_claviron_orbit_cell_version(this.#opened()));
     }
 
     // Resolves with the new write count once the cell has been written since
@@ -202,7 +221,10 @@ class Orbital {
 
     // Retires the cell for every handle, in every process.
     release() {
-        core.ops.op_claviron_orbit_cell_release({ id: this.#id });
+        const handle = this.#opened();
+        this.#handle = 0;
+        OPENED.unregister(this);
+        core.ops.op_claviron_orbit_cell_release(handle);
     }
 
     valueOf() {
