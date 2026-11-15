@@ -17,7 +17,7 @@ use claviron::orbit::cell::{CellId, Claim, Orbital, TextId};
 use claviron::orbit::{Cells, Text};
 use deno_core::{OpState, op2};
 use deno_error::JsErrorBox;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
 use super::{OrbitContext, js_error};
 
@@ -30,15 +30,6 @@ pub(super) struct AllocateRequest {
 #[derive(Debug, Deserialize)]
 pub(super) struct IdRequest {
     id: String,
-}
-
-/// What one bounded claim did. `took` false is the whole answer: nothing was
-/// added because nothing was left.
-#[derive(Debug, Serialize)]
-pub(super) struct ClaimReply {
-    took: bool,
-    taken: String,
-    after: String,
 }
 
 /// The cells this isolate's script holds open, by the number its `Orbital`
@@ -250,26 +241,13 @@ impl Cell {
     /// which `add` followed by a test cannot promise.
     fn add_until(
         &self,
-        by: &str,
-        limit: &str,
-    ) -> Result<ClaimReply, JsErrorBox> {
+        by: i64,
+        limit: i64,
+    ) -> Result<Claim, JsErrorBox> {
         let Self::Int(cell) = self else {
             return Err(failure("only an int cell can be claimed from"));
         };
-        let by = parse(by, "a claim takes an integer")?;
-        let limit = parse(limit, "a limit takes an integer")?;
-        match cell.add_until(by, limit).map_err(failure)? {
-            Claim::Took { taken, after } => Ok(ClaimReply {
-                took: true,
-                taken: taken.to_string(),
-                after: after.to_string(),
-            }),
-            Claim::Exhausted => Ok(ClaimReply {
-                took: false,
-                taken: "0".into(),
-                after: limit.to_string(),
-            }),
-        }
+        cell.add_until(by, limit).map_err(failure)
     }
 
     fn append(
@@ -416,15 +394,28 @@ pub(super) fn op_claviron_orbit_cell_add(
     handles(state).with(handle, |cell| cell.add(by))
 }
 
-#[op2]
-#[serde]
+/// One bounded claim, the loop's whole cost: integers in, `took` back, and
+/// `taken` and `after` written into the script's two-slot `BigInt64Array`
+/// (as bytes), so no object or string is made per claim.
+#[op2(fast)]
 pub(super) fn op_claviron_orbit_cell_add_until(
     state: &OpState,
     handle: u32,
-    #[string] by: &str,
-    #[string] limit: &str,
-) -> Result<ClaimReply, JsErrorBox> {
-    handles(state).with(handle, |cell| cell.add_until(by, limit))
+    #[bigint] by: i64,
+    #[bigint] limit: i64,
+    #[buffer] claim: &mut [u8],
+) -> Result<bool, JsErrorBox> {
+    let Some(claim) = claim.get_mut(..16) else {
+        return Err(failure("a claim is written into two 64-bit integers"));
+    };
+    let (taken, after) =
+        match handles(state).with(handle, |cell| cell.add_until(by, limit))? {
+            Claim::Took { taken, after } => (taken, after),
+            Claim::Exhausted => return Ok(false),
+        };
+    claim[..8].copy_from_slice(&taken.to_ne_bytes());
+    claim[8..].copy_from_slice(&after.to_ne_bytes());
+    Ok(true)
 }
 
 #[op2]

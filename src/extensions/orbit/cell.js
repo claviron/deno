@@ -49,6 +49,22 @@ function encode(kind, value) {
     }
 }
 
+// Where a claim's `taken` and `after` land: one pair for the isolate, read
+// at once after each claim, so a claim makes no object on the way back.
+const CLAIM = new BigInt64Array(2);
+const CLAIM_BYTES = new Uint8Array(CLAIM.buffer);
+
+// A claim's integers, checked as `encode` checks an int cell's value.
+function claimInteger(value) {
+    if (typeof value === "bigint") {
+        return value;
+    }
+    if (typeof value === "number" && Number.isSafeInteger(value)) {
+        return BigInt(value);
+    }
+    throw new TypeError("a claim takes a safe integer or a bigint");
+}
+
 function decodeRevision(kind, value) {
     return kind === "string" ? BigInt(value) : Number(value);
 }
@@ -171,13 +187,12 @@ class Orbital {
     // between them. Here the bound is inside the swap, so the cell never
     // passes `limit` however many are racing.
     addUntil(by, limit) {
-        const claim = core.ops.op_claviron_orbit_cell_add_until(
-            this.#opened(),
-            encode(this.#kind, by),
-            encode(this.#kind, limit),
-        );
-        return claim.took
-            ? {taken: decode(this.#kind, claim.taken), after: decode(this.#kind, claim.after)}
+        return this.#claim(claimInteger(by), claimInteger(limit));
+    }
+
+    #claim(by, limit) {
+        return core.ops.op_claviron_orbit_cell_add_until(this.#opened(), by, limit, CLAIM_BYTES)
+            ? {taken: CLAIM[0], after: CLAIM[1]}
             : null;
     }
 
@@ -187,8 +202,10 @@ class Orbital {
     // time: raising it touches the contended word that many times less
     // often, and the count stays exact either way.
     *upTo(total, {chunk = 1} = {}) {
+        const by = claimInteger(chunk);
+        const limit = claimInteger(total);
         for (;;) {
-            const claim = this.addUntil(chunk, total);
+            const claim = this.#claim(by, limit);
             if (claim === null) {
                 return;
             }
