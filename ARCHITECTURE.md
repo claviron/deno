@@ -469,24 +469,43 @@ the application controller. `instances`, `ready`, `busy`, `backing_off` and
 because JavaScript has no slot rotation to report, and a counter this engine
 does not measure stays `None` rather than being reported as zero.
 
-## Fleet cells
+## Orbitals
 
-`import { Orbital } from "claviron:orbit/cell"` exposes typed shared values.
-`Orbital.int()`, `.float()`, `.bool()` and `.string()` start at `0n`, `0`,
-`false` and `""`; each accepts an optional initial value. Application code
-does not create tables or register a cell provider. Claviron's fleet setup
-prepares the common cell tables before an isolate runs, and the Orbit extension
-uses that same provider. A factory allocates only a slot in those tables.
-Allocation failure throws rather than producing an unshared fallback value.
-`get()`, `set()` and `add()` use the shared slot; `open(id)` reattaches to it.
-The existing explicit `release()` contract is unchanged, so passing an id
-between language runtimes does not introduce a new ownership protocol.
+`import { Orbital } from "claviron:orbit/atomic"` exposes the fleet's shared
+64-bit values. `Orbital.int()`, `.uint()`, `.float()` and `.bool()` declare a
+signed integer, an unsigned integer, a float and a boolean, starting at `0n`,
+`0n`, `0` and `false`; each accepts an optional initial value. Integers are
+read as BigInts. Application code does not create the table or register a
+provider: Claviron's fleet setup prepares the Orbitals table before an isolate
+runs, and the Orbit extension uses that provider.
 
-Scalar `version()` and `changed()` tokens remain JavaScript Numbers bounded
-by `u32`; string-cell tokens are BigInts carrying the complete `u64` revision.
-The private op boundary transports revisions as decimal strings, preserving
-all bits without JavaScript Number coercion. Invalid or out-of-range wait
-tokens are rejected rather than wrapped.
+A value is declared, not allocated. Each of the four declaring calls takes one
+slot of the fleet's table for the life of that table: nothing releases a
+single value, and dropping a handle gives nothing back. Declare a value once
+and share its id rather than declaring one per request. When the table is
+full, declaring throws rather than producing an unshared fallback value.
+
+The id is the only thing that travels. Its text form is
+`<type>:<slot>:<epoch>`, such as `i64:12:3`, and it names the type, so
+`Orbital.open(id)` is one lookup. `JSON.stringify` writes a handle as
+`{"@orbital": id, "kind": kind}`, and the `revive` export, which events and
+invocations already apply to their payloads, turns that form back into a
+handle without touching shared memory; the id alone decides the type. An id
+from before the table was last reset is refused when the handle is first used.
+
+`get()`, `set(value)`, `add(by)` and `compareExchange(current, next)` act on
+the shared value and cannot fail once the handle is open. `add` returns the
+value after the addition and integers wrap on overflow; `compareExchange`
+returns the value that was there, which is `current` exactly when the store
+happened. `wait(current)` resolves with the value once it is no longer
+`current`, and at once when it already differs, so a loop of
+`seen = await value.wait(seen)` misses no change. Any number of writes during
+one wait resolve it once, with the latest value. The wait parks a blocking
+thread on the shared word, not on a timer, and a stopping isolate ends it by
+rejecting the promise.
+
+The private op boundary carries every value as its 64 bits in a BigInt, so an
+integer keeps its high bits and a float keeps its exact bit pattern.
 
 ## Runtime boundary
 

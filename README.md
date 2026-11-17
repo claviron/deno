@@ -129,7 +129,7 @@ the thread-local `CoreApplication` for hosts that manage execution themselves.
 | `backend` | `server` plus the `js:` factory for a site registry. |
 | `edge` | Registers the `js:` factory on Edge through `register(state)`. |
 | `websocket` | `server` plus inbound WebSocket callbacks over HTTP/1 Upgrade and HTTP/2 extended CONNECT. |
-| `orbit` | `server` plus fleet events, shared cells, counters, locks and invocation modules. |
+| `orbit` | `server` plus fleet events, Orbitals, counters, locks and invocation modules. |
 | `cache` | `server` plus access to Claviron cache stores. |
 | `postgres` | `server` plus the PostgreSQL database bridge. |
 | `mysql` | Adds MySQL to the database bridge; currently also selects `postgres`. |
@@ -146,7 +146,7 @@ Claviron capabilities are imported through public `claviron:*` ESM modules:
 | --- | --- |
 | `claviron:runtime` | Application identity, declared environment and cooperative cancellation. |
 | `claviron:orbit/events` | Application-scoped publication, subscriptions and one-shot waits. |
-| `claviron:orbit/cell` | Typed fleet-shared values. |
+| `claviron:orbit/atomic` | Orbitals: 64-bit values shared across the fleet, with atomic operations and a wait for change. Each declared value keeps its slot for the life of the fleet. |
 | `claviron:orbit/counter` | Shared counters. |
 | `claviron:orbit/lock` | Shared locks. |
 | `claviron:orbit/invoke` | Native invocation bridge. |

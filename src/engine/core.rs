@@ -170,7 +170,7 @@ impl CoreEngine {
     /// Stop this isolate: take no new work, then let what is running end.
     ///
     /// The two are not the same, and treating them as one is what wedged a
-    /// worker. A script parked on an orbit cell is waiting for an event
+    /// worker. A script parked on an Orbital is waiting for an event
     /// from another process — an event that is not coming, because this
     /// process is the one leaving. That wait is told so, up front, and the
     /// script's own error path runs as part of the work this waits for. An
@@ -185,7 +185,7 @@ impl CoreEngine {
     #[cfg(feature = "server")]
     pub(crate) async fn shutdown(&mut self) -> Result<()> {
         #[cfg(feature = "orbit")]
-        crate::extensions::orbit::interrupt_cell_waits(
+        crate::extensions::orbit::interrupt_orbital_waits(
             &self.runtime.op_state().borrow(),
         );
 

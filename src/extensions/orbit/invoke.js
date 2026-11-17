@@ -1,5 +1,5 @@
 const core = globalThis.Deno.core;
-const { revive } = globalThis[Symbol.for("claviron.orbit.cell")];
+const { revive } = globalThis[Symbol.for("claviron.orbit.atomic")];
 const handlers = new Map();
 
 function normalizedOperation(operation) {
@@ -33,7 +33,7 @@ function unsubscribe(operation) {
 }
 
 // The next invocation under any subscribed operation, as
-// `{ id, operation, payload, submittedAt }`, with every cell in the payload
+// `{ id, operation, payload, submittedAt }`, with every Orbital in the payload
 // already a handle. Zero waits; a positive timeout
 // yields null when it runs out, and so does falling behind the ring, which
 // both mean "ask again".

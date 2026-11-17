@@ -165,3 +165,23 @@ fn application_event_integers_never_lose_precision_at_the_javascript_boundary()
             .is_err()
     );
 }
+
+#[tokio::test]
+async fn orbital_wait_resolves_with_the_written_value_and_ends_on_interrupt() {
+    use super::atomic::{OrbitalWaits, Value, wait};
+
+    let fleet = Arc::new(claviron::orbit::Fleet::join("example", 1).unwrap());
+    let orbitals = claviron::orbit::Orbitals::new(fleet).unwrap();
+    let value = Value::allocate(&orbitals, "i64", 0).unwrap();
+    let waits = Arc::new(OrbitalWaits::default());
+
+    let written = tokio::spawn(wait(Arc::clone(&waits), value.clone(), 0));
+    value.store(7);
+    assert_eq!(written.await.unwrap().unwrap(), Some(7));
+    assert_eq!(value.load(), 7);
+
+    // Nothing writes again: only the stopping isolate ends this wait.
+    let stopped = tokio::spawn(wait(Arc::clone(&waits), value, 7));
+    waits.interrupt();
+    assert_eq!(stopped.await.unwrap().unwrap(), None);
+}

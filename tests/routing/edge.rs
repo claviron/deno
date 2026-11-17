@@ -4,7 +4,7 @@ use claviron::http::ext::PathPrefix;
 use claviron::http::policy::HttpPolicy;
 use claviron::pipeline::Site;
 use claviron::pipeline::factory::RouteProtocol;
-use claviron_types::Host;
+use claviron::types::Host;
 
 fn prefix(value: &str) -> PathPrefix {
     serde_yaml::from_value(serde_yaml::Value::String(value.into())).unwrap()

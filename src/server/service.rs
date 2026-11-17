@@ -779,7 +779,7 @@ pub fn register(state: &AppState) -> registry::Result<()> {
         // its providers when it is built, so one registered later would be
         // "absent" in every isolate for the life of the process.
         claviron::orbit::register_counter(state)?;
-        claviron::orbit::register_cells(state)?;
+        claviron::orbit::register_orbitals(state)?;
         claviron::orbit::register_invoke(state)?;
         claviron::orbit::register_lock(state)?;
         claviron::orbit::register(state)?;
@@ -913,7 +913,7 @@ pub(crate) fn configured_extensions(
                     "the JavaScript engine requires the Orbit FleetProvider",
                 )
             })?;
-        // Cells and invocations are what a fleet registers; a process without
+        // Orbitals and invocations are what a fleet registers; a process without
         // them still gets the modules, which then report themselves absent.
         let orbit =
             OrbitExtension::new(counter, fleet, _state.events().bus().clone())
@@ -922,10 +922,10 @@ pub(crate) fn configured_extensions(
                         .registry_ref()
                         .resolve::<claviron::orbit::link::LinkInterest>(),
                 )
-                .with_cells(
+                .with_orbitals(
                     _state
                         .registry_ref()
-                        .resolve::<claviron::orbit::CellsProvider>(),
+                        .resolve::<claviron::orbit::OrbitalsProvider>(),
                 )
                 .with_invocations(
                     _state

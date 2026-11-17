@@ -1,5 +1,5 @@
 const core = globalThis.Deno.core;
-const { revive } = globalThis[Symbol.for("claviron.orbit.cell")];
+const { revive } = globalThis[Symbol.for("claviron.orbit.atomic")];
 const listeners = new Map();
 
 function normalizedTopic(topic) {

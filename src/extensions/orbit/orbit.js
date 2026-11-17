@@ -1,4 +1,4 @@
-import "./cell.js";
+import "./atomic.js";
 import "./counter.js";
 import "./events.js";
 import "./invoke.js";

@@ -1,7 +1,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -14,8 +14,8 @@ use claviron::orbit::lock::{
     LockAcquire, LockKey, LockOwner, LockType, OrbitLock,
 };
 use claviron::orbit::{
-    Cells, CellsProvider, Counter, CounterProvider, FleetProvider,
-    InvocationBus, InvocationProvider,
+    Counter, CounterProvider, FleetProvider, InvocationBus, InvocationProvider,
+    Orbitals, OrbitalsProvider,
 };
 use claviron::runtime::ProcessEventBus;
 use deno_core::{Extension, OpState, op2};
@@ -46,12 +46,12 @@ const MODULES: &[ExtensionModule] = &[
         include_str!("orbit/modules/invoke.js"),
     ),
     ExtensionModule::new(
-        "claviron:orbit/cell",
-        include_str!("orbit/modules/cell.js"),
+        "claviron:orbit/atomic",
+        include_str!("orbit/modules/atomic.js"),
     ),
 ];
 
-mod cell;
+mod atomic;
 mod invoke;
 
 use invoke::InvocationInbox;
@@ -79,67 +79,14 @@ struct OrbitContext {
     /// events cannot exhaust a task's inbox before it next receives.
     inbox: Arc<tokio::sync::Mutex<broadcast::Receiver<ApplicationEvent>>>,
     lock: Arc<Mutex<Option<OrbitLock>>>,
-    cells_provider: Option<Arc<CellsProvider>>,
+    orbitals_provider: Option<Arc<OrbitalsProvider>>,
     invocation_provider: Option<Arc<InvocationProvider>>,
     /// This isolate's invocation subscriptions and the channel they feed.
     invocation_inbox: Arc<InvocationInbox>,
-    /// Cell waits this isolate currently has parked.
-    cell_waits: Arc<CellWaits>,
-    /// The cells this isolate holds open, by the number each handle keeps.
-    cell_handles: Arc<cell::CellHandles>,
-}
-
-/// The cells a script is parked on, so a stopping isolate can tell them so.
-///
-/// A cell wait parks a blocking-pool thread in the kernel until another
-/// process writes. That is right until this process is the one going away:
-/// the write is never coming, the thread never returns, and the runtime
-/// cannot finish its own drop while its blocking pool still holds a thread.
-///
-/// Waking is the answer, not a deadline. [`Self::interrupt`] sets the word
-/// every waiter watches and then wakes each cell — the same set-then-wake
-/// the write path uses. The script's own error path then runs, and that is
-/// what stopping waits for: no new work is accepted, but work already
-/// running still finishes.
-#[derive(Default)]
-pub(crate) struct CellWaits {
-    interrupted: AtomicBool,
-    parked: Mutex<HashMap<u64, (Arc<Cells>, String)>>,
-    next: AtomicU64,
-}
-
-impl CellWaits {
-    /// The word a parked waiter watches besides the cell's change count.
-    pub(crate) fn interrupted(&self) -> &AtomicBool {
-        &self.interrupted
-    }
-
-    /// Announce a wait before it parks, so stopping can find its cell.
-    pub(crate) fn register(
-        &self,
-        cells: Arc<Cells>,
-        id: String,
-    ) -> u64 {
-        let handle = self.next.fetch_add(1, Ordering::Relaxed);
-        self.parked.lock().unwrap().insert(handle, (cells, id));
-        handle
-    }
-
-    pub(crate) fn finish(
-        &self,
-        handle: u64,
-    ) {
-        self.parked.lock().unwrap().remove(&handle);
-    }
-
-    /// End every parked wait: set the word first, then wake, so a waiter
-    /// already parked is released and one not yet parked reads the word.
-    pub(crate) fn interrupt(&self) {
-        self.interrupted.store(true, Ordering::SeqCst);
-        for (cells, id) in self.parked.lock().unwrap().values() {
-            cell::wake_waiters(cells, id);
-        }
-    }
+    /// Orbital waits this isolate currently has parked.
+    orbital_waits: Arc<atomic::OrbitalWaits>,
+    /// The Orbitals this isolate holds open, by the number each handle keeps.
+    orbital_handles: Arc<atomic::OrbitalHandles>,
 }
 
 /// A callback subscription owns one Link declaration per topic. One-shot
@@ -206,23 +153,23 @@ impl EventWaiter {
     }
 }
 
-/// Tell this isolate's parked cell waits that it is stopping. Called from
+/// Tell this isolate's parked Orbital waits that it is stopping. Called from
 /// the engine's own shutdown, on the thread that owns the isolate, before
 /// the shutdown hook runs — so the script's error path is part of the work
 /// that stopping waits for.
-pub(crate) fn interrupt_cell_waits(state: &OpState) {
+pub(crate) fn interrupt_orbital_waits(state: &OpState) {
     if let Some(context) = state.try_borrow::<OrbitContext>() {
-        context.cell_waits.interrupt();
+        context.orbital_waits.interrupt();
     }
 }
 
 impl OrbitContext {
-    pub(crate) fn cell_waits(&self) -> Arc<CellWaits> {
-        Arc::clone(&self.cell_waits)
+    fn orbital_waits(&self) -> Arc<atomic::OrbitalWaits> {
+        Arc::clone(&self.orbital_waits)
     }
 
-    pub(crate) fn cell_handles(&self) -> Arc<cell::CellHandles> {
-        Arc::clone(&self.cell_handles)
+    fn orbital_handles(&self) -> Arc<atomic::OrbitalHandles> {
+        Arc::clone(&self.orbital_handles)
     }
 
     fn accepts(
@@ -238,11 +185,11 @@ impl OrbitContext {
         self.counter_provider.handle().ok_or(OrbitError::CounterUnavailable)
     }
 
-    fn cells(&self) -> Result<Arc<Cells>, OrbitError> {
-        self.cells_provider
+    fn orbitals(&self) -> Result<Arc<Orbitals>, OrbitError> {
+        self.orbitals_provider
             .as_ref()
             .and_then(|provider| provider.handle())
-            .ok_or(OrbitError::CellsUnavailable)
+            .ok_or(OrbitError::OrbitalsUnavailable)
     }
 
     fn invocations(&self) -> Result<Arc<InvocationBus>, OrbitError> {
@@ -274,8 +221,8 @@ pub(super) enum OrbitError {
     #[error("Orbit fleet is unavailable")]
     FleetUnavailable,
 
-    #[error("Orbital cells are not available in this process")]
-    CellsUnavailable,
+    #[error("Orbitals are not available in this process")]
+    OrbitalsUnavailable,
 
     #[error("Orbit invocation transport is not available in this process")]
     InvocationUnavailable,
@@ -470,7 +417,7 @@ pub struct OrbitExtension {
     counter_provider: Arc<CounterProvider>,
     events: ProcessEventBus,
     fleet_provider: Arc<FleetProvider>,
-    cells_provider: Option<Arc<CellsProvider>>,
+    orbitals_provider: Option<Arc<OrbitalsProvider>>,
     invocation_provider: Option<Arc<InvocationProvider>>,
     link_interest: Option<Arc<LinkInterest>>,
 }
@@ -494,19 +441,19 @@ impl OrbitExtension {
             counter_provider,
             events,
             fleet_provider,
-            cells_provider: None,
+            orbitals_provider: None,
             invocation_provider: None,
             link_interest: None,
         }
     }
 
-    /// `Claviron\Runtime\Orbital`'s JavaScript twin, `claviron:orbit/cell`. Without
-    /// a provider the module loads and every call reports the cells absent.
-    pub fn with_cells(
+    /// `claviron:orbit/atomic`, the fleet's Orbitals. Without a provider the
+    /// module loads and every call reports them absent.
+    pub fn with_orbitals(
         mut self,
-        provider: Option<Arc<CellsProvider>>,
+        provider: Option<Arc<OrbitalsProvider>>,
     ) -> Self {
-        self.cells_provider = provider;
+        self.orbitals_provider = provider;
         self
     }
 
@@ -877,18 +824,14 @@ deno_core::extension!(
         op_claviron_orbit_lock_owner,
         op_claviron_orbit_lock_release,
         op_claviron_orbit_lock_try_acquire,
-        cell::op_claviron_orbit_cell_add,
-        cell::op_claviron_orbit_cell_add_until,
-        cell::op_claviron_orbit_cell_allocate,
-        cell::op_claviron_orbit_cell_append,
-        cell::op_claviron_orbit_cell_bind,
-        cell::op_claviron_orbit_cell_get,
-        cell::op_claviron_orbit_cell_open,
-        cell::op_claviron_orbit_cell_release,
-        cell::op_claviron_orbit_cell_set,
-        cell::op_claviron_orbit_cell_unbind,
-        cell::op_claviron_orbit_cell_version,
-        cell::op_claviron_orbit_cell_wait_changed,
+        atomic::op_claviron_orbit_atomic_add,
+        atomic::op_claviron_orbit_atomic_allocate,
+        atomic::op_claviron_orbit_atomic_close,
+        atomic::op_claviron_orbit_atomic_compare_exchange,
+        atomic::op_claviron_orbit_atomic_load,
+        atomic::op_claviron_orbit_atomic_open,
+        atomic::op_claviron_orbit_atomic_store,
+        atomic::op_claviron_orbit_atomic_wait,
         invoke::op_claviron_orbit_invoke_receive,
         invoke::op_claviron_orbit_invoke_send,
         invoke::op_claviron_orbit_invoke_subscribe,
@@ -897,7 +840,7 @@ deno_core::extension!(
     esm_entry_point = "ext:claviron_orbit_extension/orbit.js",
     esm = [
         dir "src/extensions/orbit",
-        "cell.js",
+        "atomic.js",
         "counter.js",
         "events.js",
         "invoke.js",
@@ -951,11 +894,11 @@ impl ExtensionFactory for OrbitExtension {
                 next_event_waiter: Arc::new(AtomicU32::new(1)),
                 fleet_provider: Arc::clone(&self.fleet_provider),
                 lock: Arc::new(Mutex::new(None)),
-                cells_provider: self.cells_provider.clone(),
+                orbitals_provider: self.orbitals_provider.clone(),
                 invocation_provider: self.invocation_provider.clone(),
                 invocation_inbox: Arc::new(InvocationInbox::new()),
-                cell_waits: Arc::default(),
-                cell_handles: Arc::default(),
+                orbital_waits: Arc::default(),
+                orbital_handles: Arc::default(),
             },
         ))
     }

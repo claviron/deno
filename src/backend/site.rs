@@ -141,7 +141,7 @@ pub fn register(registry: &claviron::pipeline::SiteRegistry) -> Result<()> {
 #[cfg(feature = "websocket")]
 struct SocketRoutes {
     state: AppState,
-    host: claviron_types::Host,
+    host: claviron::types::Host,
     paths: std::collections::HashMap<
         Arc<str>,
         claviron::websocket::H1UpgradeBinding,
