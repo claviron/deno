@@ -77,15 +77,15 @@ packages, execute CommonJS or provide Node built-ins.
 
 ## Register with a host
 
-Enable `edge` and register the runtime in Edge's registration callback.
-This also installs the `js:` route factory.
+Select `Deno` when composing a Claviron instance. Enable `edge` to add
+the `js:` route directive alongside the managed JavaScript runtime. Enable
+`cli` on Claviron to use `from_args`.
 
-```rust
-use claviron::runtime::{AppState, registry};
-
-fn configure(state: &AppState) -> registry::Result<()> {
-    claviron_deno::register(state)
-}
+```rust,ignore
+claviron::Claviron::from_args(claviron::package!())?
+    .with_features::<claviron_deno::Deno>()
+    .run()
+    .await
 ```
 
 Declare named applications in `js.yaml` under the host's configuration directory:
@@ -127,7 +127,7 @@ the thread-local `CoreApplication` for hosts that manage execution themselves.
 | --- | --- |
 | `server` | Managed application pools, `js.yaml`, lifecycle registration and Axum mounting. |
 | `backend` | `server` plus the `js:` factory for a site registry. |
-| `edge` | Registers the `js:` factory on Edge through `register(state)`. |
+| `edge` | Adds the `js:` route directive to the `Deno` feature. |
 | `websocket` | `server` plus inbound WebSocket callbacks over HTTP/1 Upgrade and HTTP/2 extended CONNECT. |
 | `orbit` | `server` plus fleet events, Orbitals, counters, locks and invocation modules. |
 | `cache` | `server` plus access to Claviron cache stores. |

@@ -126,6 +126,7 @@ impl JsApplicationService {
 
     /// The fetch identity and trust the engine was configured with, for a
     /// task's isolate.
+    #[cfg(feature = "tasks")]
     pub(crate) fn fetch_settings(&self) -> (Arc<str>, bool) {
         let engine = self.engine.read().unwrap();
         (Arc::clone(&engine.fetch_user_agent), engine.trust_certstore)
@@ -772,23 +773,43 @@ pub(crate) fn configured_fetch_root_cert_store(
 }
 
 /// Register the managed runtime and, with `edge`, its site directive on Edge.
+///
+/// [`Deno`](crate::Deno) is this registration as a feature of an instance.
 pub fn register(state: &AppState) -> registry::Result<()> {
     #[cfg(feature = "orbit")]
-    {
-        // Each is idempotent, and each is needed here: the extension resolves
-        // its providers when it is built, so one registered later would be
-        // "absent" in every isolate for the life of the process.
-        claviron::orbit::register_counter(state)?;
-        claviron::orbit::register_orbitals(state)?;
-        claviron::orbit::register_invoke(state)?;
-        claviron::orbit::register_lock(state)?;
-        claviron::orbit::register(state)?;
-    }
-
+    register_orbit(state)?;
     if state.is_master() {
         return Ok(());
     }
 
+    let service = prepare_runtime(state)?;
+    JsApplicationController::register(state, Arc::clone(&service))?;
+    #[cfg(feature = "orbit")]
+    service.register_application_events(state)?;
+    state.registry_ref().register(service)?;
+
+    #[cfg(feature = "edge")]
+    if let Some(hosts) =
+        state.registry_ref().resolve::<claviron::edge::HostAppRegistry>()
+    {
+        crate::backend::register(hosts.site())?;
+    }
+    Ok(())
+}
+
+/// Register fleet resources before building extensions that resolve them.
+#[cfg(feature = "orbit")]
+pub(crate) fn register_orbit(state: &AppState) -> registry::Result<()> {
+    claviron::orbit::register_counter(state)?;
+    claviron::orbit::register_orbitals(state)?;
+    claviron::orbit::register_invoke(state)?;
+    claviron::orbit::register_lock(state)?;
+    claviron::orbit::register(state)
+}
+
+pub(crate) fn prepare_runtime(
+    state: &AppState
+) -> registry::Result<Arc<JsApplicationService>> {
     // `js.yaml` is prepared by Congif before boot; its owner hands this
     // service the engine settings and the applications in `configure`.
     let service = Arc::new(JsApplicationService::with_extensions(
@@ -811,11 +832,16 @@ pub fn register(state: &AppState) -> registry::Result<()> {
         "📦 JavaScript runtime registered; applications follow the prepared configuration"
     );
 
-    JsApplicationController::register(state, Arc::clone(&service))?;
+    Ok(service)
+}
 
-    #[cfg(feature = "orbit")]
-    {
-        let listener = Arc::clone(&service);
+#[cfg(feature = "orbit")]
+impl JsApplicationService {
+    pub(crate) fn register_application_events(
+        self: &Arc<Self>,
+        state: &AppState,
+    ) -> registry::Result<()> {
+        let listener = Arc::clone(self);
         state.events().listen::<ApplicationEvent, _>(move |_, event| {
             let listener = Arc::clone(&listener);
             async move {
@@ -831,16 +857,8 @@ pub fn register(state: &AppState) -> registry::Result<()> {
         ) {
             events.register_bridge::<ApplicationEvent>(state)?;
         }
+        Ok(())
     }
-
-    state.registry_ref().register(service)?;
-    #[cfg(feature = "edge")]
-    if let Some(hosts) =
-        state.registry_ref().resolve::<claviron::edge::HostAppRegistry>()
-    {
-        crate::backend::register(hosts.site())?;
-    }
-    Ok(())
 }
 
 /// Every extension this build carries, resolved against the live registry.

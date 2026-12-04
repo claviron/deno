@@ -442,8 +442,9 @@ Both entrances reserve an instance through `prepare_websocket` and use the
 listener's `SessionSpawner`. Drain sends close 1001. This backend does not
 register H3 WebTransport endpoints.
 
-The service is registered only on workers and standalone processes; the master
-is not a JavaScript placement. Stop drains each mailbox, invokes the optional
+The `Deno` feature declares the application controller and service in workers
+and standalone processes. Fleet resources remain available in the master.
+Stop drains each mailbox, invokes the optional
 application shutdown hook and joins every V8 owner thread; a later start boots
 a fresh generation from the retained definitions. Each owner thread drives
 both its command mailbox and the V8 event
@@ -530,8 +531,7 @@ uses the public facade only; no internal `crates/*` paths are dependencies.
 The dependency direction is application → claviron-deno → claviron. Claviron
 and Edge never select Deno on the consumer's behalf.
 
-Consumers explicitly register the runtime and compose routing and protocol
-upgrade bindings using the existing public adapters. `server` provides the
+Consumers select `Deno` when composing the instance. `server` provides the
 application service and Axum mount builders without choosing edge or runner
 topology. The `js.yaml`, `js:` task key and `claviron:*` JavaScript module names
 remain unchanged; the Rust package rename is not a wire/config rename.

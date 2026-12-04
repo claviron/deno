@@ -1,2 +1,5 @@
+# Local development overrides live in the ignored checkout.local.toml.
+include = [{ path = "checkout.local.toml", optional = true }]
+
 [env]
 SQLX_OFFLINE = { value = "true", force = false }
